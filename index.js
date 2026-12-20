@@ -1,20 +1,38 @@
-const { default: makeWASocket, DisconnectReason, useMultiFileAuthState } = require('@whiskeysockets/baileys')
+const {
+    default: makeWASocket,
+    DisconnectReason,
+    useMultiFileAuthState,
+    fetchLatestBaileysVersion
+} = require('@whiskeysockets/baileys')
 const { Boom } = require('@hapi/boom')
 const qrcode = require('qrcode')
 const express = require('express')
+const pino = require('pino')
 
 const N8N_WEBHOOK_URL = 'https://whatsappbot-new-only-msg-langgraph.onrender.com/webhook/whatsapp'
 const PORT = process.env.PORT || 3000
 
+// Agar Render par Persistent Disk lagayen to AUTH_DIR=/var/data/auth_info set karein
+const AUTH_DIR = process.env.AUTH_DIR || 'auth_info'
+
 let globalSock = null
 let currentQR = null
 let connectionStatus = 'Connecting...'
+let reconnectTimer = null
 
 async function startBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info')
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
+
+    // FIX 1: WhatsApp ka latest web version lein (405 / Connection Failure se bachata hai)
+    const { version, isLatest } = await fetchLatestBaileysVersion()
+    console.log(`Using WA version ${version.join('.')}, isLatest: ${isLatest}`)
 
     const sock = makeWASocket({
-        auth: state
+        version,
+        auth: state,
+        logger: pino({ level: 'silent' }), // logs saaf rakhne ke liye
+        browser: ['Ubuntu', 'Chrome', '22.04.4'],
+        markOnlineOnConnect: false
     })
 
     globalSock = sock
@@ -29,16 +47,24 @@ async function startBot() {
         }
 
         if (connection === 'close') {
-            const shouldReconnect = (lastDisconnect?.error instanceof Boom) &&
-                lastDisconnect.error.output?.statusCode !== DisconnectReason.loggedOut
+            const statusCode = (lastDisconnect?.error instanceof Boom)
+                ? lastDisconnect.error.output?.statusCode
+                : undefined
 
+            const loggedOut = statusCode === DisconnectReason.loggedOut
             connectionStatus = 'Disconnected'
-            console.log('Connection closed. Reconnecting:', shouldReconnect)
+            console.log('Connection closed. Code:', statusCode, '| Reconnecting:', !loggedOut)
 
-            if (shouldReconnect) {
-                startBot()
+            if (!loggedOut) {
+                // FIX 2: Delay ke saath reconnect (pehle yeh foran loop mein chal raha tha)
+                // Aur purana socket band kar dein taake listeners jama na hon
+                try { sock.ev.removeAllListeners() } catch (e) {}
+                if (reconnectTimer) clearTimeout(reconnectTimer)
+                reconnectTimer = setTimeout(() => {
+                    startBot().catch((err) => console.log('startBot error:', err.message))
+                }, 10000)
             } else {
-                console.log('Logged out. Please scan the QR code again.')
+                console.log('Logged out. Delete the auth folder and scan the QR code again.')
             }
         } else if (connection === 'open') {
             currentQR = null
@@ -53,7 +79,6 @@ async function startBot() {
         const msg = m.messages[0]
         if (!msg.message || msg.key.fromMe) return
 
-        
         if (msg.key.remoteJid === 'status@broadcast' || msg.key.remoteJid?.endsWith('@broadcast')) return
 
         const messageText =
@@ -84,7 +109,7 @@ async function startBot() {
     })
 }
 
-startBot()
+startBot().catch((err) => console.log('startBot error:', err.message))
 
 // ===== Web server: QR display page + send endpoint =====
 const app = express()
@@ -139,6 +164,11 @@ app.post('/send', async (req, res) => {
 
     if (!to || !message) {
         return res.status(400).json({ error: 'Both "to" and "message" fields are required' })
+    }
+
+    // FIX 3: Agar WhatsApp connected nahi to crash ke bajaye saaf error dein
+    if (!globalSock || connectionStatus !== 'Connected') {
+        return res.status(503).json({ error: 'WhatsApp is not connected yet' })
     }
 
     try {
