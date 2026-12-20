@@ -9,7 +9,7 @@ const qrcode = require('qrcode')
 const express = require('express')
 const pino = require('pino')
 
-const N8N_WEBHOOK_URL = 'https://whatsappbot-new-only-msg-langgraph.onrender.com/webhook/whatsapp'
+const N8N_WEBHOOK_URL = 'https://whatsappbot-new-only-msg-langgraph-6dgk.onrender.com/webhook/whatsapp'
 const PORT = process.env.PORT || 3000
 
 // Agar Render par Persistent Disk lagayen to AUTH_DIR=/var/data/auth_info set karein
